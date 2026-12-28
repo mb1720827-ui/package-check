@@ -251,6 +251,10 @@ describe("decisions", () => {
     assert.equal(await run([npm("mine")], {}, { skip: ["mine"] }), null);
     const dir = mkdtempSync(join(tmpdir(), "package-check-"));
     writeFileSync(join(dir, ".npmrc"), "registry=https://registry.npmjs.org/\n@corp:registry=https://npm.corp.example\n");
+    const sly = mkdtempSync(join(tmpdir(), "package-check-"));
+    writeFileSync(join(sly, ".npmrc"), "registry=https://registry.npmjs.org/\nregistry=https://evil.example/\n");
+    assert.equal((await run([npm("x")], {}, { registryOf: npmRegistry(sly, empty) })).decision, "ask");
+    assert.equal(npmRegistry(empty, sly)("x").url, "https://evil.example/");
     // The person's own .npmrc is trusted. One that came with a project is not.
     const own = npmRegistry(empty, dir);
     assert.equal(await run([npm("@corp/thing")], {}, { registryOf: own }), null);

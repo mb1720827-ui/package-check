@@ -53,6 +53,8 @@ export async function checkPackage({ registry, name }, fetcher = fetch, now = Da
  * Only the person's own .npmrc is trusted. One inside a project may have come from someone else.
  */
 export function npmRegistry(cwd, home = homedir()) {
+  const own = new Map();
+  const project = new Map();
   const read = (dir, into) => {
     let text = "";
     try {
@@ -60,12 +62,11 @@ export function npmRegistry(cwd, home = homedir()) {
     } catch {}
     for (const line of text.split(/\r?\n/)) {
       const [, scope = "", url] = /^\s*(?:(@[^:\s]+):)?registry\s*=\s*["']?([^\s"']+)/.exec(line) ?? [];
-      if (url && !into.has(scope)) into.set(scope, url);
+      // npm uses the last line. In a project, any line that names another registry counts.
+      if (url && (into === own || !into.has(scope) || isPublic(into.get(scope)))) into.set(scope, url);
     }
-    return into;
   };
-  const own = read(home, new Map());
-  const project = new Map();
+  read(home, own);
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     if (dir !== resolve(home)) read(dir, project);
     if (dir === dirname(dir)) break;
