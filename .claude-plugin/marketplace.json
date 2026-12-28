@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "package-check",
+  "description": "Check packages before your AI agent installs them.",
+  "owner": { "name": "Ogundipe Peter Temiloluwa", "url": "https://github.com/mb1720827-ui" },
+  "plugins": [
+    {
+      "name": "package-check",
+      "description": "Blocks made-up npm and PyPI package names and asks before installing ones that are only days old.",
+      "source": "./",
+      "category": "security"
+    }
+  ]
+}
