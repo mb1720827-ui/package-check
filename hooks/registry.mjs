@@ -50,13 +50,14 @@ export async function checkPackage({ registry, name }, fetcher = fetch, now = Da
 
 /** One side of an .npmrc line, read as npm does: quotes as JSON, otherwise up to a comment. */
 function iniValue(text) {
-  const t = text.trim();
-  if (/^".*"$/.test(t)) {
-    try {
-      return String(JSON.parse(t));
-    } catch {}
+  let t = text.trim();
+  if (!/^(".*"|'.*')$/s.test(t)) return t.replace(/[;#].*$/, "").trim();
+  if (t[0] === "'") t = t.slice(1, -1);
+  try {
+    return String(JSON.parse(t));
+  } catch {
+    return t;
   }
-  return /^'.*'$/.test(t) ? t.slice(1, -1) : t.replace(/[;#].*$/, "").trim();
 }
 
 /**
@@ -72,12 +73,15 @@ export function npmRegistry(cwd, home = homedir()) {
     } catch {}
     return text.replace(/^\uFEFF/, "").split(/[\r\n]+/).flatMap((line) => {
       const at = line.indexOf("=");
-      const [, scope = ""] = /^(?:(@[^:]+):)?registry(?:\[\])?$/.exec(iniValue(line.slice(0, Math.max(at, 0)))) ?? [null, null];
+      const key = iniValue(line.slice(0, Math.max(at, 0)));
+      // npm fills in ${NAME} in setting names too, so this one could turn out to be a registry.
+      if (key.includes("${") && !key.startsWith("//")) return [{ scope: "", url: line.trim(), guess: true }];
+      const [, scope = ""] = /^(?:(@[^:]+):)?registry(?:\[\])?$/.exec(key) ?? [null, null];
       const url = iniValue(line.slice(at + 1));
       return scope !== null && url ? [{ scope, url }] : [];
     });
   };
-  const own = new Map(read(home).map(({ scope, url }) => [scope, url]));
+  const own = new Map(read(home).filter((r) => !r.guess).map(({ scope, url }) => [scope, url]));
   const project = [];
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     if (dir !== resolve(home)) project.push(...read(dir));
@@ -124,7 +128,7 @@ export async function decide(packages, { fetcher = fetch, now = Date.now(), skip
   }
   for (const p of wanted.values()) {
     if (p.unknown) ask.push(`${quote(p)} is only filled in when the command runs, so it could not be checked.`);
-    if (p.unreadable) ask.push(`The packages listed in ${quote(p)} could not be read before the command runs.`);
+    if (p.unreadable) ask.push(`What ${quote(p)} contains could not be read before the command runs.`);
     if (p.otherRegistry) ask.push(`This command uses a different package source, ${p.name}, which could not be checked.`);
   }
   if (plain.length > MAX_CHECKS) ask.push(`Only the first ${MAX_CHECKS} of ${plain.length} packages were checked.`);

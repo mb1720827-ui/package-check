@@ -100,6 +100,19 @@ describe("how commands are written", () =>
     ["", ""],
     ["npm i express>log.txt", "npm:express"],
     ["npm i express&>log.txt", "npm:express"],
+    ["npm i 2>&1 express", "npm:express"],
+    ["npm i 2>&1express zod", "npm:zod"],
+    [">&2 npm i express", "npm:express"],
+    ["npm i 2>&- express", "npm:express"],
+    ["npm i >| log.txt express", "npm:express"],
+    ["npm i < in.txt express >> out.txt zod", "npm:express npm:zod"],
+    ["npm i &>> out.txt express", "npm:express"],
+    ["echo $(((1)+(1<<EOF)))\nnpm i express\nEOF", "npm:express"],
+    ["echo $(( (1) << EOF ))\nnpm i express\nEOF", "npm:express"],
+    ["((echo a) ; cat <<EOF)\nnpm i fake-thing\nEOF\nnpm i real", "npm:real"],
+    ["cd $DIR && npm i express", "npm:express npm:file:.npmrc"],
+    ["npm --prefix $DIR i express", "npm:express npm:file:.npmrc"],
+    ["cd $DIR && npx cowsay", "npm:cowsay npm:file:.npmrc"],
     ["npm i express> log.txt", "npm:express"],
     ["npm i foo-> log.txt", "npm:foo-"],
     ["npm i express 2> 'my log.txt' zod", "npm:express npm:zod"],
@@ -117,7 +130,7 @@ describe("how commands are written", () =>
     ["((x = 1 << y))\nnpm i express\ny", "npm:express"],
     ["bash <<< 'npm i express'", "npm:express"],
     ["diff <(npm i express) x", "npm:express"],
-    ["cd $DIR && npm install", "npm:file:package.json"],
+    ["cd $DIR && npm install", "npm:file:package.json npm:file:.npmrc"],
     ["pip install -r./nope.txt", "pypi:file:./nope.txt"],
     ["npm i express &> log.txt", "npm:express"],
     ["npm i express &>> log.txt && npm i zod", "npm:express npm:zod"],
@@ -284,9 +297,9 @@ describe("decisions", () => {
       writeFileSync(join(sly, ".npmrc"), text);
       return (await run([npm(name)], {}, { registryOf: npmRegistry(sly, empty), skip }))?.decision ?? null;
     };
-    for (const line of ["registry=https://registry.npmjs.org/ .evil.example/", "registry=http://registry.npmjs.org/", '"registry"="https://evil.example/"', '"regi\\u0073try"=https://evil.example', "'registry' = 'https://evil.example'", "x=1\rregistry=https://evil.example", "registry=https://registry.npmjs.org@evil.example/", "registry=${URL}"])
+    for (const line of ["registry=https://registry.npmjs.org/ .evil.example/", "registry=http://registry.npmjs.org/", '"registry"="https://evil.example/"', '"regi\\u0073try"=https://evil.example', "'registry' = 'https://evil.example'", "x=1\rregistry=https://evil.example", "registry=https://registry.npmjs.org@evil.example/", "registry=${URL}", `'"registry"'=https://evil.example`, "${A}registry=https://evil.example", "regis${A}=https://evil.example"])
       assert.equal(await rc(line, "x"), "ask", line);
-    for (const line of ["registry=https://registry.npmjs.org/ ; note", ";registry=https://evil.example", "my-registry=https://evil.example", "//evil.example/:_authToken=registry=1", ""]) assert.equal(await rc(line, "x"), "deny", line);
+    for (const line of ["registry=https://registry.npmjs.org/ ; note", ";registry=https://evil.example", "my-registry=https://evil.example", "//evil.example/:_authToken=registry=1", "//${HOST}/:_authToken=1", ""]) assert.equal(await rc(line, "x"), "deny", line);
     // Accepting one registry keeps the normal check when the public one is in use too.
     const ok = ["https://ok.example/"];
     assert.equal(await rc("registry=https://ok.example/\nregistry=https://registry.npmjs.org/", "x", ok), "deny");

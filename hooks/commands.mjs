@@ -23,6 +23,7 @@ export function splitCommands(line, powershell = false) {
   };
   const heredocs = [];
   const unended = new Set();
+  const parens = [];
   let arithmetic = 0;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
@@ -79,14 +80,26 @@ export function splitCommands(line, powershell = false) {
       // Redirection: drop the file name that follows, and a stream number before it.
       if (/^(\d+|\*)$/.test(word ?? "")) word = null;
       endWord();
-      const [all, mark, target] = /^([<>&\d]+)[ \t]*((?:"[^"]*"|'[^']*'|\\.|[^\s;|&()"'\\`])*)/.exec(line.slice(i));
+      // 2>&1 and >&- name no file.
+      const [all, mark, target = ""] = /^(?:[<>]&(?:\d+-?|-)(?![\w.])|(<<<|<<-?|&>>|&>|>>|>\||>&|<&|<>|>|<)[ \t]*((?:"[^"]*"|'[^']*'|\\.|[^\s;|&()"'\\`])*))/.exec(line.slice(i));
       if (mark === "<<<") words.input = `${words.input ?? ""}${target.replace(/^(["'])(.*)\1$/s, "$2")}\n`;
       i += all.length - 1;
-    } else if ((c === "(" || c === ")") && line[i + 1] === c && (c === "(" || arithmetic)) {
-      arithmetic += c === "(" ? 1 : -1;
+    } else if (c === "(") {
       endCommand();
-      i++;
-    } else if (";|&(){}".includes(c) || (c === "`" && !powershell)) endCommand();
+      if (line[i + 1] === "(") {
+        parens.push("((");
+        arithmetic++;
+        i++;
+      } else parens.push("(");
+    } else if (c === ")") {
+      endCommand();
+      if (parens.pop() === "((") {
+        arithmetic--;
+        // A single ) here means (( was two groups, not arithmetic.
+        if (line[i + 1] === ")") i++;
+        else parens.push("(");
+      }
+    } else if (";|&{}".includes(c) || (c === "`" && !powershell)) endCommand();
     else if (/\s/.test(c)) endWord();
     else word = (word ?? "") + c;
   }
@@ -235,7 +248,10 @@ const NPM_OTHER = new Set(
 /** dir on each result is the folder npm runs in, whose .npmrc applies. */
 function npmPackages(tool, args, cwd, line) {
   const at = { dir: cwd };
-  return readNpm(tool, args, cwd, line, at).map((p) => ({ ...p, dir: at.dir }));
+  const list = readNpm(tool, args, cwd, line, at);
+  // The folder is only known when the command runs, so its registry settings are too.
+  if (list.length && isUnknown(at.dir)) list.push({ registry: "npm", unreadable: true, name: ".npmrc" });
+  return list.map((p) => ({ ...p, dir: at.dir }));
 }
 
 function readNpm(tool, args, cwd, line, at) {
