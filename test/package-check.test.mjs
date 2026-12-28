@@ -212,6 +212,7 @@ describe("files that list packages", () => {
   it("skips tools this project already has", () => {
     assert.deepEqual(names("npx tsc --noEmit", { cwd: dir }), []);
     assert.deepEqual(names("pnpm dlx tsc", { cwd: dir }), ["npm:tsc"]);
+    assert.deepEqual(names("cd $X && npx tsc", { cwd: dir }), ["npm:tsc", "npm:file:.npmrc"]);
   });
   it("reads requirements files, nested ones too, without looping", () => {
     assert.deepEqual(names("pip install -r requirements.txt", { cwd: dir }), ["pypi:flask", "pypi:rich", "pypi:other:https://evil.example/simple", "pypi:numpy"]);
@@ -297,9 +298,19 @@ describe("decisions", () => {
       writeFileSync(join(sly, ".npmrc"), text);
       return (await run([npm(name)], {}, { registryOf: npmRegistry(sly, empty), skip }))?.decision ?? null;
     };
-    for (const line of ["registry=https://registry.npmjs.org/ .evil.example/", "registry=http://registry.npmjs.org/", '"registry"="https://evil.example/"', '"regi\\u0073try"=https://evil.example', "'registry' = 'https://evil.example'", "x=1\rregistry=https://evil.example", "registry=https://registry.npmjs.org@evil.example/", "registry=${URL}", `'"registry"'=https://evil.example`, "${A}registry=https://evil.example", "regis${A}=https://evil.example"])
+    for (const line of ["registry=https://registry.npmjs.org/ .evil.example/", "registry=http://registry.npmjs.org/", '"registry"="https://evil.example/"', '"regi\\u0073try"=https://evil.example', "'registry' = 'https://evil.example'", "x=1\rregistry=https://evil.example", "registry=https://registry.npmjs.org@evil.example/", "registry=${URL}", `'"registry"'=https://evil.example`])
       assert.equal(await rc(line, "x"), "ask", line);
     for (const line of ["registry=https://registry.npmjs.org/ ; note", ";registry=https://evil.example", "my-registry=https://evil.example", "//evil.example/:_authToken=registry=1", "//${HOST}/:_authToken=1", ""]) assert.equal(await rc(line, "x"), "deny", line);
+    // A setting name that is filled in later adds a question, and never shows its value.
+    writeFileSync(join(sly, ".npmrc"), "regis${A}=https://evil.example\n${B}=secret-token\n");
+    const guess = async (pages, home = empty) => run([npm("x")], pages, { registryOf: npmRegistry(sly, home) });
+    assert.equal((await guess({})).decision, "deny");
+    const unsure = await guess({ "org/x": npmDoc("2020-01-01") });
+    assert.equal(unsure.decision, "ask");
+    assert.doesNotMatch(unsure.reason, /secret-token/);
+    const login = await run([npm("https://me:secret@evil.example/", { otherRegistry: true })], {});
+    assert.match(login.reason, /https:\/\/evil\.example/);
+    assert.doesNotMatch(login.reason, /secret/);
     // Accepting one registry keeps the normal check when the public one is in use too.
     const ok = ["https://ok.example/"];
     assert.equal(await rc("registry=https://ok.example/\nregistry=https://registry.npmjs.org/", "x", ok), "deny");

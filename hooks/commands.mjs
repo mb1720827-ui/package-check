@@ -284,7 +284,7 @@ function readNpm(tool, args, cwd, line, at) {
     if (packages.length) return named(packages);
     // An installed tool runs from this project, so nothing is downloaded. dlx always downloads.
     const spec = plain[0];
-    if (!spec || (action !== "dlx" && findUp(where, "node_modules", ".bin", npmName(spec) ?? spec))) return [];
+    if (!spec || (action !== "dlx" && !isUnknown(where) && findUp(where, "node_modules", ".bin", npmName(spec) ?? spec))) return [];
     return named([spec]);
   }
   if ((action === "create" || action === "init" || action === "innit") && plain[0]) {

@@ -75,19 +75,20 @@ export function npmRegistry(cwd, home = homedir()) {
       const at = line.indexOf("=");
       const key = iniValue(line.slice(0, Math.max(at, 0)));
       // npm fills in ${NAME} in setting names too, so this one could turn out to be a registry.
-      if (key.includes("${") && !key.startsWith("//")) return [{ scope: "", url: line.trim(), guess: true }];
+      if (key.includes("${") && !key.startsWith("//")) return [{ scope: "", url: `the setting ${key} in .npmrc`, guess: true }];
       const [, scope = ""] = /^(?:(@[^:]+):)?registry(?:\[\])?$/.exec(key) ?? [null, null];
       const url = iniValue(line.slice(at + 1));
       return scope !== null && url ? [{ scope, url }] : [];
     });
   };
+  const guesses = [];
   const own = new Map(read(home).filter((r) => !r.guess).map(({ scope, url }) => [scope, url]));
   const project = [];
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    if (dir !== resolve(home)) project.push(...read(dir));
+    if (dir !== resolve(home)) for (const r of read(dir)) (r.guess ? guesses : project).push(r);
     if (dir === dirname(dir)) break;
   }
-  return (name) => {
+  const lookup = (name) => {
     const keys = [name.split("/")[0], ""];
     const urls = project.filter((r) => keys.includes(r.scope) && !isPublic(r.url)).map((r) => r.url);
     const key = project.some((r) => r.scope === keys[0]) ? keys[0] : "";
@@ -97,6 +98,12 @@ export function npmRegistry(cwd, home = homedir()) {
       if (own.has(key)) return { trusted: !isPublic(own.get(key)), urls: [] };
     }
     return { trusted: false, urls: [] };
+  };
+  // A guess adds a question. It never replaces the normal check.
+  return (name) => {
+    const { trusted, urls, isPublicToo } = lookup(name);
+    if (!guesses.length) return { trusted, urls, isPublicToo };
+    return { trusted: false, urls: [...urls, ...guesses.map((r) => r.url)], isPublicToo: urls.length ? isPublicToo : !trusted };
   };
 }
 
@@ -129,7 +136,7 @@ export async function decide(packages, { fetcher = fetch, now = Date.now(), skip
   for (const p of wanted.values()) {
     if (p.unknown) ask.push(`${quote(p)} is only filled in when the command runs, so it could not be checked.`);
     if (p.unreadable) ask.push(`What ${quote(p)} contains could not be read before the command runs.`);
-    if (p.otherRegistry) ask.push(`This command uses a different package source, ${p.name}, which could not be checked.`);
+    if (p.otherRegistry) ask.push(`This command uses a different package source, ${p.name.replace(/\/\/[^/\s]*@/, "//")}, which could not be checked.`);
   }
   if (plain.length > MAX_CHECKS) ask.push(`Only the first ${MAX_CHECKS} of ${plain.length} packages were checked.`);
 
