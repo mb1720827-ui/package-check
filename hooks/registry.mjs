@@ -48,8 +48,19 @@ export async function checkPackage({ registry, name }, fetcher = fetch, now = Da
   }
 }
 
+/** One side of an .npmrc line, read as npm does: quotes as JSON, otherwise up to a comment. */
+function iniValue(text) {
+  const t = text.trim();
+  if (/^".*"$/.test(t)) {
+    try {
+      return String(JSON.parse(t));
+    } catch {}
+  }
+  return /^'.*'$/.test(t) ? t.slice(1, -1) : t.replace(/[;#].*$/, "").trim();
+}
+
 /**
- * Reads .npmrc files and returns a lookup from a package name to { trusted, urls }: the registries other than the public one.
+ * Reads .npmrc files and returns a lookup from a package name to { trusted, urls, isPublicToo }. urls are the registries other than the public one.
  * Only the person's own .npmrc is trusted. One inside a project may have come from someone else, so every
  * registry it names counts. That way a harmless line cannot hide a harmful one.
  */
@@ -59,9 +70,11 @@ export function npmRegistry(cwd, home = homedir()) {
     try {
       text = readFileSync(join(dir, ".npmrc"), "utf8");
     } catch {}
-    return text.split(/\r?\n/).flatMap((line) => {
-      const [, scope = "", url] = /^\s*(?:(@[^:\s]+):)?registry\s*=\s*["']?([^\s"']+)/.exec(line) ?? [];
-      return url ? [{ scope, url }] : [];
+    return text.replace(/^\uFEFF/, "").split(/[\r\n]+/).flatMap((line) => {
+      const at = line.indexOf("=");
+      const [, scope = ""] = /^(?:(@[^:]+):)?registry(?:\[\])?$/.exec(iniValue(line.slice(0, Math.max(at, 0)))) ?? [null, null];
+      const url = iniValue(line.slice(at + 1));
+      return scope !== null && url ? [{ scope, url }] : [];
     });
   };
   const own = new Map(read(home).map(({ scope, url }) => [scope, url]));
@@ -73,7 +86,8 @@ export function npmRegistry(cwd, home = homedir()) {
   return (name) => {
     const keys = [name.split("/")[0], ""];
     const urls = project.filter((r) => keys.includes(r.scope) && !isPublic(r.url)).map((r) => r.url);
-    if (urls.length) return { trusted: false, urls };
+    const key = project.some((r) => r.scope === keys[0]) ? keys[0] : "";
+    if (urls.length) return { trusted: false, urls, isPublicToo: project.some((r) => r.scope === key && isPublic(r.url)) };
     for (const key of keys) {
       if (project.some((r) => r.scope === key)) break;
       if (own.has(key)) return { trusted: !isPublic(own.get(key)), urls: [] };
@@ -90,9 +104,10 @@ export async function decide(packages, { fetcher = fetch, now = Date.now(), skip
   const isPlain = (p) => !p.unknown && !p.unreadable && !p.otherRegistry;
   const wanted = new Map();
   for (const p of packages) {
-    const from = p.registry === "npm" && isPlain(p) ? registryOf(p.name) : { urls: [] };
+    const from = p.registry === "npm" && isPlain(p) ? registryOf(p.name, p.dir) : { urls: [] };
     if (skip.includes(p.name) || from.trusted) continue;
     const entries = from.urls.length ? from.urls.map((name) => ({ registry: "npm", otherRegistry: true, name })) : [p];
+    if (from.isPublicToo) entries.push(p);
     for (const entry of entries) if (!skip.includes(entry.name)) wanted.set(`${entry.registry} ${entry.name}`, entry);
   }
   const plain = [...wanted.values()].filter(isPlain);

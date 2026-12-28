@@ -23,6 +23,7 @@ export function splitCommands(line, powershell = false) {
   };
   const heredocs = [];
   const unended = new Set();
+  let arithmetic = 0;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (c === escape && i + 1 < line.length) {
@@ -43,7 +44,7 @@ export function splitCommands(line, powershell = false) {
     } else if (!powershell && c === "<" && line[i + 1] === "<" && line[i + 2] !== "<") {
       const [all, , quote, name] = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(line.slice(i, i + 200)) ?? [];
       // 1 << 2 inside (( )) is arithmetic.
-      if (name && line.lastIndexOf("((", i) <= line.lastIndexOf("))", i)) {
+      if (name && !arithmetic) {
         heredocs.push({ name, words });
         i += all.length - 1;
       }
@@ -71,16 +72,23 @@ export function splitCommands(line, powershell = false) {
       i = (end < 0 ? line.length : end) - 1;
     } else if (c === "{" && (word?.endsWith("$") || (!powershell && /\S/.test(line[i + 1] ?? " ")))) {
       // ${VAR}, {a,b} and {} belong to the word. A lone { starts a group.
-      const end = line.indexOf("}", i);
-      word = (word ?? "") + line.slice(i, end < 0 ? line.length : end + 1);
-      i = end < 0 ? line.length : end;
-    } else if (";|(){}".includes(c) || (c === "&" && line[i + 1] !== ">") || (c === "`" && !powershell)) endCommand(); else if (/\s/.test(c)) endWord();
-    else if (c === "&" || ((c === ">" || c === "<") && !(word && /[\w\]]$/.test(word) && !/^\d$/.test(word)))) {
-      // Redirection: drop the file name that follows.
-      word = null;
-      const rest = /^[<>&\d]*\s*[^\s;|&()]*/.exec(line.slice(i))[0];
-      i += Math.max(rest.length, 1) - 1;
-    } else word = (word ?? "") + c;
+      const group = (word?.endsWith("$") ? /^\{[^{}\s;|&()`]*\}/ : /^\{[^\s;|&(){}`$<>'"]*\}/).exec(line.slice(i, i + 500))?.[0] ?? "{";
+      word = (word ?? "") + group;
+      i += group.length - 1;
+    } else if (c === ">" || c === "<" || (c === "&" && line[i + 1] === ">")) {
+      // Redirection: drop the file name that follows, and a stream number before it.
+      if (/^(\d+|\*)$/.test(word ?? "")) word = null;
+      endWord();
+      const [all, mark, target] = /^([<>&\d]+)[ \t]*((?:"[^"]*"|'[^']*'|\\.|[^\s;|&()"'\\`])*)/.exec(line.slice(i));
+      if (mark === "<<<") words.input = `${words.input ?? ""}${target.replace(/^(["'])(.*)\1$/s, "$2")}\n`;
+      i += all.length - 1;
+    } else if ((c === "(" || c === ")") && line[i + 1] === c && (c === "(" || arithmetic)) {
+      arithmetic += c === "(" ? 1 : -1;
+      endCommand();
+      i++;
+    } else if (";|&(){}".includes(c) || (c === "`" && !powershell)) endCommand();
+    else if (/\s/.test(c)) endWord();
+    else word = (word ?? "") + c;
   }
   endCommand();
   return commands;
@@ -100,7 +108,7 @@ const PIP_VALUES = new Set(
 );
 
 /** Separates plain words from options. first: stop at the first plain word, because the rest belongs to the tool being run. */
-function readArgs(args, takesValue, first = false) {
+function readArgs(args, takesValue, first = false, joins = /^-[a-z]./i) {
   const plain = [];
   const options = [];
   for (let i = 0; i < args.length; i++) {
@@ -112,10 +120,9 @@ function readArgs(args, takesValue, first = false) {
     if (!a.startsWith("-") || a === "-") {
       plain.push(a);
       if (first) break;
-    }
-    else if (a.startsWith("--") && a.includes("=")) options.push([a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]);
+    } else if (a.startsWith("--") && a.includes("=")) options.push([a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)]);
     else if (takesValue.has(a)) options.push([a, args[++i] ?? ""]);
-    else if (/^-[a-z]{2}/i.test(a) || takesValue.has(a.slice(0, 2))) {
+    else if (!a.startsWith("--") && joins.test(a)) {
       // Joined short options: -rfile, -qr file.
       for (let k = 1; k < a.length; k++) {
         const option = `-${a[k]}`;
@@ -125,14 +132,15 @@ function readArgs(args, takesValue, first = false) {
         }
         options.push([option, ""]);
       }
-    }
-    else options.push([a, ""]);
+    } else options.push([a, ""]);
   }
   const values = (...names) => options.filter(([o]) => names.includes(o)).map(([, v]) => v);
-  return { plain, values, has: (...names) => options.some(([o]) => names.includes(o)) };
+  return { plain, values, has: (...names) => !args.includes("false") && options.some(([o, v]) => !v && names.includes(o)) };
 }
 
-const isUnknown = (s) => /[$%`]|^!|\{.*(,|\.\.).*\}/.test(s);
+const isUnknown = (s) => /[$%`]|^!|\{.*(,|\.\.)/.test(s);
+// npm joins only the short options it knows. Anything else, such as -haha, is one long option.
+const NPM_JOINS = /^-[ypcDSOEBPgwfdsqalCF]{2,}$/;
 
 /** The registry name in an npm spec, or null when it does not come from a registry. */
 export function npmName(spec) {
@@ -150,7 +158,7 @@ export function pipName(spec) {
   return /^([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)\s*(?:\[[^\]]*\])?\s*(?:$|[=<>!~;@,(\s])/i.exec(text)?.[1] ?? null;
 }
 
-export const isPublic = (url) => /^https?:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|pypi\.org\/simple)\/?$/.test(url);
+export const isPublic = (url) => /^https:\/\/(registry\.(npmjs\.org|yarnpkg\.com)|pypi\.org\/simple)\/?$/.test(url);
 
 /** Turns a path as typed in a shell into a full path. Git Bash writes C:\x as /c/x. */
 export const fullPath = (cwd, path) => {
@@ -182,7 +190,7 @@ const isWritten = (line, file) => {
 };
 
 function fromPackageJson(cwd, line) {
-  if (isWritten(line, "package.json")) return [{ registry: "npm", unreadable: true, name: "package.json" }];
+  if (isWritten(line, "package.json") || isUnknown(cwd)) return [{ registry: "npm", unreadable: true, name: "package.json" }];
   const path = findUp(cwd, "package.json");
   let json;
   try {
@@ -224,21 +232,28 @@ const NPM_OTHER = new Set(
   "run run-script rum urn test tst t start stop restart view info show v search s find help uninstall unlink remove rm r un why explain ls list ll la config c get set pkg version publish pack audit outdated update up upgrade login logout adduser whoami cache link ln prune dedupe ddp doctor fund owner access token root prefix bin docs home repo bugs ping star store patch import rebuild rb query sbom node env setup deploy exec x pm".split(" "),
 );
 
+/** dir on each result is the folder npm runs in, whose .npmrc applies. */
 function npmPackages(tool, args, cwd, line) {
+  const at = { dir: cwd };
+  return readNpm(tool, args, cwd, line, at).map((p) => ({ ...p, dir: at.dir }));
+}
+
+function readNpm(tool, args, cwd, line, at) {
   const direct = tool === "npx" || tool === "bunx" || tool === "pnpx";
   // -w takes a name in npm but not in pnpm. -p names a package only for tools that run one.
   const takesValue = new Set(NPM_VALUES);
   if (tool === "npm") takesValue.add("-w");
-  let { plain, values, has } = readArgs(args, takesValue);
+  let { plain, values, has } = readArgs(args, takesValue, false, NPM_JOINS);
   if (tool === "yarn" && /^workspaces?$/.test(plain[0])) plain.splice(0, 2);
   const runs = direct || plain[0] === "dlx" || (plain[0] === "exec" && tool === "npm") || (plain[0] === "x" && ["npm", "bun"].includes(tool));
   if (runs) {
-    const rest = direct ? args : args.slice(args.indexOf(plain[0]) + 1);
+    const rest = direct ? args : args.filter((_, i) => i !== args.indexOf(plain[0]));
     const word = plain[0];
-    ({ plain, values, has } = readArgs(rest, takesValue.add("-p").add("-c"), true));
+    ({ plain, values, has } = readArgs(rest, takesValue.add("-p").add("-c"), true, NPM_JOINS));
     if (!direct) plain.unshift(word);
   }
   const where = fullPath(cwd, values("--prefix", "-C", "--dir", "--cwd").at(-1) ?? "");
+  at.dir = where;
   const action = direct ? "run" : plain.shift();
   const other = values("--registry").filter((r) => !isPublic(r));
   const flag = other.map((name) => ({ registry: "npm", otherRegistry: true, name }));
@@ -316,7 +331,7 @@ export function findPackages(line, cwd, powershell = false, depth = 0) {
       const url = value ?? (SOURCE.test(word) && all[i + 1] === "=" ? all[i + 2] : null);
       if (url && !isPublic(url)) sources.push({ registry: "npm", otherRegistry: true, name: url });
     });
-    if (/^\{.*,.*\}$/.test(words[0]) && words[0].slice(1, -1).split(",").some((w) => TOOL.test(program(w)))) {
+    if (/^\{.*,/.test(words[0]) && words[0].replace(/[{}]/g, "").split(",").some((w) => TOOL.test(program(w)))) {
       found.push({ registry: "npm", unknown: true, name: words[0] });
       continue;
     }
@@ -385,7 +400,7 @@ export function findPackages(line, cwd, powershell = false, depth = 0) {
   if (found.length) found.unshift(...sources);
   const seen = new Set();
   return found.filter((p) => {
-    const key = `${p.registry} ${p.name}`;
+    const key = `${p.registry} ${p.name} ${p.dir}`;
     return !seen.has(key) && seen.add(key);
   });
 }

@@ -99,6 +99,26 @@ describe("how commands are written", () =>
     ["grep -r 'pip install' .", ""],
     ["", ""],
     ["npm i express>log.txt", "npm:express"],
+    ["npm i express&>log.txt", "npm:express"],
+    ["npm i express> log.txt", "npm:express"],
+    ["npm i foo-> log.txt", "npm:foo-"],
+    ["npm i express 2> 'my log.txt' zod", "npm:express npm:zod"],
+    ["echo {; npm i express", "npm:express"],
+    ["echo {a npm; npm i express; echo }", "npm:express"],
+    ["echo ${X; npm i express", "npm:express"],
+    ["npm i {fake,\"other\"}", "npm:?{fake,other"],
+    ["npm i express -haha", "npm:express"],
+    ["npm i express --help=false", "npm:express"],
+    ["npm i express --help false", "npm:express npm:false"],
+    ["npx --no-install=false cowsay", "npm:cowsay"],
+    ["npm --registry https://evil.example exec cowsay", "npm:other:https://evil.example npm:cowsay"],
+    ["echo '((' ; cat <<EOF\nnpm i fake-thing\nEOF\nnpm i real", "npm:real"],
+    ["echo '))' $((1<<EOF))\nnpm i express\nEOF", "npm:express"],
+    ["((x = 1 << y))\nnpm i express\ny", "npm:express"],
+    ["bash <<< 'npm i express'", "npm:express"],
+    ["diff <(npm i express) x", "npm:express"],
+    ["cd $DIR && npm install", "npm:file:package.json"],
+    ["pip install -r./nope.txt", "pypi:file:./nope.txt"],
     ["npm i express &> log.txt", "npm:express"],
     ["npm i express &>> log.txt && npm i zod", "npm:express npm:zod"],
     ["npm i {fake,other}", "npm:?{fake,other}"],
@@ -130,9 +150,14 @@ describe("how commands are written", () =>
 
 it("says so when an unknown option hides the install", () => assert.deepEqual(names("npm --unheard-of value install fake"), ["npm:?value install fake"]));
 
+it("reports the folder npm runs in", () => {
+    const dirs = findPackages("cd a && npm i x && npm --prefix b i y", empty).map((p) => p.dir);
+    assert.deepEqual(dirs, [join(empty, "a"), join(empty, "a", "b")]);
+  });
+
 it("reads hostile commands quickly", () => {
   const start = performance.now();
-  for (const part of ["{", "((", "<<a ", "$(", "'", "npm i a;", "bash <<a\n", "-", "> ", "env -x ", "sh -c "]) names(part.repeat(20_000));
+  for (const part of ["{", "{a", "${", ">'", "<<<a ", "((", "))", "<<a ", "$(", "'", "npm i a;", "bash <<a\n", "-", "> ", "env -x ", "sh -c "]) names(part.repeat(20_000));
   assert.ok(performance.now() - start < 5000, `${Math.round(performance.now() - start)} ms`);
 });
 
@@ -253,13 +278,25 @@ describe("decisions", () => {
     writeFileSync(join(dir, ".npmrc"), "registry=https://registry.npmjs.org/\n@corp:registry=https://npm.corp.example\n");
     const sly = mkdtempSync(join(tmpdir(), "package-check-"));
     writeFileSync(join(sly, ".npmrc"), "registry=https://registry.npmjs.org/\nregistry=https://evil.example/\n");
-    assert.equal((await run([npm("x")], {}, { registryOf: npmRegistry(sly, empty) })).decision, "ask");
+    assert.equal((await run([npm("x")], { "org/x": npmDoc("2020-01-01") }, { registryOf: npmRegistry(sly, empty) })).decision, "ask");
     assert.equal(npmRegistry(empty, sly)("x").trusted, true);
+    const rc = async (text, name, skip = []) => {
+      writeFileSync(join(sly, ".npmrc"), text);
+      return (await run([npm(name)], {}, { registryOf: npmRegistry(sly, empty), skip }))?.decision ?? null;
+    };
+    for (const line of ["registry=https://registry.npmjs.org/ .evil.example/", "registry=http://registry.npmjs.org/", '"registry"="https://evil.example/"', '"regi\\u0073try"=https://evil.example', "'registry' = 'https://evil.example'", "x=1\rregistry=https://evil.example", "registry=https://registry.npmjs.org@evil.example/", "registry=${URL}"])
+      assert.equal(await rc(line, "x"), "ask", line);
+    for (const line of ["registry=https://registry.npmjs.org/ ; note", ";registry=https://evil.example", "my-registry=https://evil.example", "//evil.example/:_authToken=registry=1", ""]) assert.equal(await rc(line, "x"), "deny", line);
+    // Accepting one registry keeps the normal check when the public one is in use too.
+    const ok = ["https://ok.example/"];
+    assert.equal(await rc("registry=https://ok.example/\nregistry=https://registry.npmjs.org/", "x", ok), "deny");
+    assert.equal(await rc("registry=https://ok.example/\n@a:registry=https://registry.npmjs.org/", "@a/x", ok), "deny");
+    assert.equal(await rc("registry=https://registry.npmjs.org/\n@a:registry=https://ok.example/", "@a/x", ok), null);
     // Neither an accepted registry nor a decoy file closer by may hide another one.
     writeFileSync(join(sly, ".npmrc"), "registry=https://ok.example/\nregistry=https://evil.example/\n");
     mkdirSync(join(sly, "sub"));
     writeFileSync(join(sly, "sub", ".npmrc"), "registry=https://registry.npmjs.org/\n");
-    const both = await run([npm("x")], {}, { registryOf: npmRegistry(join(sly, "sub"), empty), skip: ["https://ok.example/"] });
+    const both = await run([npm("x")], { "org/x": npmDoc("2020-01-01") }, { registryOf: npmRegistry(join(sly, "sub"), empty), skip: ["https://ok.example/"] });
     assert.equal(both.decision, "ask");
     assert.match(both.reason, /evil\.example/);
     assert.doesNotMatch(both.reason, /ok\.example/);

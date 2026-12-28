@@ -12,7 +12,13 @@ try {
   const packages = findPackages(tool_input?.command ?? "", cwd, tool_name === "PowerShell");
   if (packages.length) {
     const skip = (process.env.PACKAGE_CHECK_SKIP ?? "").split(/[\s,]+/).filter(Boolean);
-    const result = await decide(packages, { skip, registryOf: npmRegistry(cwd) });
+    // A command can install into other folders, each with its own .npmrc.
+    const lookups = new Map();
+    const registryOf = (name, dir = cwd) => {
+      if (!lookups.has(dir)) lookups.set(dir, npmRegistry(dir));
+      return lookups.get(dir)(name);
+    };
+    const result = await decide(packages, { skip, registryOf });
     if (result) answer(result.decision, result.reason);
   }
 } catch (error) {
