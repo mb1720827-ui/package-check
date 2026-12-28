@@ -48,6 +48,8 @@ export async function checkPackage({ registry, name }, fetcher = fetch, now = Da
   }
 }
 
+const GUESS = "a setting in .npmrc whose name is only filled in later";
+
 /** One side of an .npmrc line, read as npm does: quotes as JSON, otherwise up to a comment. */
 function iniValue(text) {
   let t = text.trim();
@@ -75,7 +77,7 @@ export function npmRegistry(cwd, home = homedir()) {
       const at = line.indexOf("=");
       const key = iniValue(line.slice(0, Math.max(at, 0)));
       // npm fills in ${NAME} in setting names too, so this one could turn out to be a registry.
-      if (key.includes("${") && !key.startsWith("//")) return [{ scope: "", url: `the setting ${key} in .npmrc`, guess: true }];
+      if (key.includes("${") && !key.startsWith("//")) return [{ scope: "", url: GUESS, guess: true }];
       const [, scope = ""] = /^(?:(@[^:]+):)?registry(?:\[\])?$/.exec(key) ?? [null, null];
       const url = iniValue(line.slice(at + 1));
       return scope !== null && url ? [{ scope, url }] : [];
@@ -108,7 +110,22 @@ export function npmRegistry(cwd, home = homedir()) {
 }
 
 const SITE = { npm: "npm", pypi: "PyPI" };
-const quote = (p) => `"${p.name}"${p.from ? ` (listed in ${p.from})` : ""}`;
+/** Names come from commands and files that others may have written, so none may add lines or long text to a message. */
+const show = (text) => {
+  const clean = text.replace(/[^\x20-\x7e]/g, "?");
+  return clean.length > 100 ? `${clean.slice(0, 100)}...` : clean;
+};
+const quote = (p) => `"${show(p.name)}"${p.from ? ` (listed in ${show(p.from)})` : ""}`;
+/** Shows where a source really points, without any login in it. */
+const source = (name) => {
+  if (name === GUESS) return name;
+  try {
+    const { protocol, host, pathname } = new URL(name);
+    return show(`${protocol}//${host}${pathname}`);
+  } catch {
+    return "at an address that could not be read";
+  }
+};
 
 /** One decision for the whole command, or null when there is nothing to say. */
 export async function decide(packages, { fetcher = fetch, now = Date.now(), skip = [], registryOf = () => ({ urls: [] }) } = {}) {
@@ -136,7 +153,7 @@ export async function decide(packages, { fetcher = fetch, now = Date.now(), skip
   for (const p of wanted.values()) {
     if (p.unknown) ask.push(`${quote(p)} is only filled in when the command runs, so it could not be checked.`);
     if (p.unreadable) ask.push(`What ${quote(p)} contains could not be read before the command runs.`);
-    if (p.otherRegistry) ask.push(`This command uses a different package source, ${p.name.replace(/\/\/[^/\s]*@/, "//")}, which could not be checked.`);
+    if (p.otherRegistry) ask.push(`This command uses a different package source, ${source(p.name)}, which could not be checked.`);
   }
   if (plain.length > MAX_CHECKS) ask.push(`Only the first ${MAX_CHECKS} of ${plain.length} packages were checked.`);
 
