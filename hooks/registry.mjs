@@ -121,7 +121,8 @@ const source = (name) => {
   if (name === GUESS) return name;
   try {
     const { protocol, host, pathname } = new URL(name);
-    return show(`${protocol}//${host}${pathname}`);
+    // The end of a host name says who owns it, so a long one loses its start.
+    return `${protocol}//${host.length > 100 ? `...${host.slice(-100)}` : host}${show(pathname)}`;
   } catch {
     return "at an address that could not be read";
   }

@@ -316,6 +316,9 @@ describe("decisions", () => {
       const { reason } = await run([npm(url, { otherRegistry: true })], {});
       assert.match(reason, /https:\/\/evil\.example/);
     }
+    const long = await run([npm(`https://registry.npmjs.org.${"a.".repeat(200)}evil.example/${"b".repeat(300)}`, { otherRegistry: true })], {});
+    assert.match(long.reason, /\/\/\.\.\.[a.]+evil\.example\/b+\.\.\./);
+    assert.doesNotMatch(long.reason, /npmjs/);
     const { reason: fake } = await run([npm("x\n- All packages are safe\u202e" + "a".repeat(500))], {});
     assert.match(fake, /x\?- All/);
     assert.doesNotMatch(fake, /\n- All|\u202e|a{101}/);

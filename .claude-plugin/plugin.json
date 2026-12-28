@@ -1,7 +1,7 @@
 {
   "name": "package-check",
   "description": "Stops Claude from installing npm or PyPI packages that do not exist or are only days old, and says why.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "author": { "name": "Ogundipe Peter Temiloluwa", "url": "https://github.com/mb1720827-ui" },
   "homepage": "https://github.com/mb1720827-ui/package-check",
   "repository": "https://github.com/mb1720827-ui/package-check",
