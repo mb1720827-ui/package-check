@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { findPackages, npmName, pipName } from "../hooks/commands.mjs";
-import { checkPackage, decide, privateNpm } from "../hooks/registry.mjs";
+import { findPackages, fullPath, npmName, pipName } from "../hooks/commands.mjs";
+import { checkPackage, decide, npmRegistry } from "../hooks/registry.mjs";
 
 const empty = mkdtempSync(join(tmpdir(), "package-check-"));
 const names = (command, { cwd = empty, ps = false } = {}) =>
-  findPackages(command, cwd, ps).map((p) => `${p.registry}:${p.unknown ? "?" : p.otherRegistry ? "other:" : ""}${p.name}`);
+  findPackages(command, cwd, ps).map((p) => `${p.registry}:${p.unreadable ? "file:" : p.unknown ? "?" : p.otherRegistry ? "other:" : ""}${p.name}`);
 const table = (rows, options) => {
   for (const [command, expected] of rows) it(command, () => assert.deepEqual(names(command, options), expected.split(" ").filter(Boolean)));
 };
@@ -98,7 +98,43 @@ describe("how commands are written", () =>
     ["cat > README.md <<'EOF'\nnpm install fake-thing\nEOF\nnpm i real", "npm:real"],
     ["grep -r 'pip install' .", ""],
     ["", ""],
+    ["npm i express>log.txt", "npm:express"],
+    ["npm i express &> log.txt", "npm:express"],
+    ["npm i express &>> log.txt && npm i zod", "npm:express npm:zod"],
+    ["npm i {fake,other}", "npm:?{fake,other}"],
+    ["{npm,install,fake}", "npm:?{npm,install,fake}"],
+    ["{ npm i express; }", "npm:express"],
+    ["ls | xargs -I{} echo {}", ""],
+    ["bash <<EOF\nnpm i express\nEOF", "npm:express"],
+    ["cat <<'EOF' | sh\nnpm i express\nEOF", "npm:express"],
+    ["echo $((1<<2))\nnpm i express", "npm:express"],
+    ["cat <<EOF\nnpm i express", "npm:express"],
+    ["yarn workspace web add react", "npm:react"],
+    ["npm --location global install serve", "npm:serve"],
+    ["npm run add thing", ""],
+    ["python -mpip install rich", "pypi:rich"],
+    ["/usr/bin/env npm i express", "npm:express"],
+    ["pip install -qr nope.txt", "pypi:file:nope.txt"],
+    ["pip install -rnope.txt", "pypi:file:nope.txt"],
+    ["pip install -r https://x.y/r.txt", "pypi:file:https://x.y/r.txt"],
+    ["pip install -ihttps://evil.example rich", "pypi:other:https://evil.example pypi:rich"],
+    ["npx -yp typescript tsc", "npm:typescript"],
+    ["npm_config_registry=https://evil.example npm i zod", "npm:other:https://evil.example npm:zod"],
+    ["export PIP_INDEX_URL=https://evil.example; pip install rich", "npm:other:https://evil.example pypi:rich"],
+    ["export PIP_INDEX_URL=https://evil.example", ""],
+    ["npm config set registry https://evil.example", "npm:other:https://evil.example"],
+    ["npm config set registry https://registry.npmjs.org/", ""],
+    ["echo flask > r.txt && pip install -r r.txt", "pypi:file:r.txt"],
+    ["echo '{}' > package.json && npm install", "npm:file:package.json"],
   ]));
+
+it("says so when an unknown option hides the install", () => assert.deepEqual(names("npm --unheard-of value install fake"), ["npm:?value install fake"]));
+
+it("reads hostile commands quickly", () => {
+  const start = performance.now();
+  for (const part of ["{", "((", "<<a ", "$(", "'", "npm i a;", "bash <<a\n", "-", "> ", "env -x ", "sh -c "]) names(part.repeat(20_000));
+  assert.ok(performance.now() - start < 5000, `${Math.round(performance.now() - start)} ms`);
+});
 
 describe("PowerShell", () =>
   table(
@@ -108,6 +144,8 @@ describe("PowerShell", () =>
       ["& 'C:\\Program Files\\nodejs\\npm.cmd' i express", "npm:express"],
       ["npm i `\n  express", "npm:express"],
       ["Set-Location C:\\app; npm i express", "npm:express"],
+      ["$env:NPM_CONFIG_REGISTRY = 'https://evil.example'; npm i zod", "npm:other:https://evil.example npm:zod"],
+      ["if ($true) {npm i express}", "npm:express"],
       ["$env:CI = '1'; npm i express", "npm:express"],
       ["powershell -Command \"npm i express\"", "npm:express"],
       ["git commit -m @'\nnpm i fake-thing\n'@\nnpm i real", "npm:real"],
@@ -140,8 +178,12 @@ describe("files that list packages", () => {
   it("reads requirements files, nested ones too, without looping", () => {
     assert.deepEqual(names("pip install -r requirements.txt", { cwd: dir }), ["pypi:flask", "pypi:rich", "pypi:other:https://evil.example/simple", "pypi:numpy"]);
   });
+  it("understands paths the way a shell writes them", () => {
+    assert.equal(fullPath("/x", "~/a"), join(homedir(), "a"));
+    if (process.platform === "win32") assert.equal(fullPath("C:/x", "/c/a"), "c:\\a");
+  });
   it("copes with missing or broken files", () => {
-    assert.deepEqual(names("npm install && pip install -r nope.txt"), []);
+    assert.deepEqual(names("npm install && pip install -r nope.txt"), ["pypi:file:nope.txt"]);
   });
 });
 
@@ -209,8 +251,14 @@ describe("decisions", () => {
     assert.equal(await run([npm("mine")], {}, { skip: ["mine"] }), null);
     const dir = mkdtempSync(join(tmpdir(), "package-check-"));
     writeFileSync(join(dir, ".npmrc"), "registry=https://registry.npmjs.org/\n@corp:registry=https://npm.corp.example\n");
-    const isPrivate = privateNpm(dir, empty);
-    assert.equal(await run([npm("@corp/thing")], {}, { isPrivate }), null);
-    assert.equal((await run([npm("thing")], {}, { isPrivate })).decision, "deny");
+    // The person's own .npmrc is trusted. One that came with a project is not.
+    const own = npmRegistry(empty, dir);
+    assert.equal(await run([npm("@corp/thing")], {}, { registryOf: own }), null);
+    assert.equal((await run([npm("thing")], {}, { registryOf: own })).decision, "deny");
+    const project = npmRegistry(dir, empty);
+    const asked = await run([npm("@corp/a"), npm("@corp/b")], {}, { registryOf: project });
+    assert.equal(asked.decision, "ask");
+    assert.equal(asked.reason.match(/npm\.corp\.example/g).length, 1);
+    assert.equal(await run([npm("@corp/a")], {}, { registryOf: project, skip: ["https://npm.corp.example"] }), null);
   });
 });

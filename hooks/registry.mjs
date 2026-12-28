@@ -2,14 +2,16 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { isPublic } from "./commands.mjs";
 
 export const NEW_DAYS = 30;
 const POPULAR = 100_000;
 const MAX_CHECKS = 60;
 const DAY = 86_400_000;
 
-async function get(url, fetcher) {
-  const res = await fetcher(url, { signal: AbortSignal.timeout(8_000), headers: { accept: "application/json" } });
+async function get(url, fetcher, stop) {
+  const signal = AbortSignal.timeout(8_000);
+  const res = await fetcher(url, { signal: stop ? AbortSignal.any([signal, stop]) : signal, headers: { accept: "application/json" } });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
   return res.json();
@@ -20,10 +22,16 @@ export async function checkPackage({ registry, name }, fetcher = fetch, now = Da
   try {
     let created;
     if (registry === "npm") {
-      // Popular packages stop here, because their full record can be over 10 MB.
+      // Ask for both at once. A popular package needs no more checks, and its full record can be over 10 MB, so stop that download.
+      const stop = new AbortController();
+      const record = get(`https://registry.npmjs.org/${name.replace("/", "%2f")}`, fetcher, stop.signal);
+      record.catch(() => {});
       const week = await get(`https://api.npmjs.org/downloads/point/last-week/${name}`, fetcher).catch(() => null);
-      if (week?.downloads >= POPULAR) return { state: "ok" };
-      const doc = await get(`https://registry.npmjs.org/${name.replace("/", "%2f")}`, fetcher);
+      if (week?.downloads >= POPULAR) {
+        stop.abort();
+        return { state: "ok" };
+      }
+      const doc = await record;
       if (!doc || !doc.versions || !Object.keys(doc.versions).length) return { state: "missing" };
       if (/-security/.test(doc["dist-tags"]?.latest ?? "")) return { state: "removed" };
       created = doc.time?.created;
@@ -40,37 +48,50 @@ export async function checkPackage({ registry, name }, fetcher = fetch, now = Da
   }
 }
 
-/** Reads .npmrc files to learn which names come from a private registry. */
-export function privateNpm(cwd, home = homedir()) {
-  const scopes = new Set();
-  let everything = false;
-  const read = (dir) => {
+/**
+ * Reads .npmrc files and returns a lookup from a package name to its registry: { url, trusted }, or null for the public one.
+ * Only the person's own .npmrc is trusted. One inside a project may have come from someone else.
+ */
+export function npmRegistry(cwd, home = homedir()) {
+  const read = (dir, into) => {
     let text = "";
     try {
       text = readFileSync(join(dir, ".npmrc"), "utf8");
     } catch {}
     for (const line of text.split(/\r?\n/)) {
-      const [, scope, url] = /^\s*(?:(@[^:\s]+):)?registry\s*=\s*["']?([^\s"']+)/.exec(line) ?? [];
-      if (!url || /^https?:\/\/registry\.(npmjs\.org|yarnpkg\.com)\/?$/.test(url)) continue;
-      if (scope) scopes.add(scope);
-      else everything = true;
+      const [, scope = "", url] = /^\s*(?:(@[^:\s]+):)?registry\s*=\s*["']?([^\s"']+)/.exec(line) ?? [];
+      if (url && !into.has(scope)) into.set(scope, url);
     }
+    return into;
   };
-  read(home);
+  const own = read(home, new Map());
+  const project = new Map();
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    read(dir);
+    if (dir !== resolve(home)) read(dir, project);
     if (dir === dirname(dir)) break;
   }
-  return (name) => everything || scopes.has(name.split("/")[0]);
+  return (name) => {
+    for (const key of [name.split("/")[0], ""])
+      for (const from of [project, own])
+        if (from.has(key)) return isPublic(from.get(key)) ? null : { url: from.get(key), trusted: from === own };
+    return null;
+  };
 }
 
 const SITE = { npm: "npm", pypi: "PyPI" };
 const quote = (p) => `"${p.name}"${p.from ? ` (listed in ${p.from})` : ""}`;
 
 /** One decision for the whole command, or null when there is nothing to say. */
-export async function decide(packages, { fetcher = fetch, now = Date.now(), skip = [], isPrivate = () => false } = {}) {
-  const wanted = packages.filter((p) => !skip.includes(p.name) && !(p.registry === "npm" && !p.unknown && !p.otherRegistry && isPrivate(p.name)));
-  const plain = wanted.filter((p) => !p.unknown && !p.otherRegistry);
+export async function decide(packages, { fetcher = fetch, now = Date.now(), skip = [], registryOf = () => null } = {}) {
+  const isPlain = (p) => !p.unknown && !p.unreadable && !p.otherRegistry;
+  const wanted = new Map();
+  for (const p of packages) {
+    const other = p.registry === "npm" && isPlain(p) ? registryOf(p.name) : null;
+    if (skip.includes(p.name) || other?.trusted) continue;
+    const entry = other ? { registry: "npm", otherRegistry: true, name: other.url } : p;
+    if (!skip.includes(entry.name)) wanted.set(`${entry.registry} ${entry.name}`, entry);
+  }
+  const plain = [...wanted.values()].filter(isPlain);
   const checked = await Promise.all(plain.slice(0, MAX_CHECKS).map(async (p) => ({ p, ...(await checkPackage(p, fetcher, now)) })));
 
   const deny = [];
@@ -82,9 +103,10 @@ export async function decide(packages, { fetcher = fetch, now = Date.now(), skip
     if (state === "new") ask.push(`${quote(p)} first appeared on ${SITE[p.registry]} ${days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`}. Attackers often register names that AI tools make up.`);
     if (state === "unreachable") ask.push(`${quote(p)} could not be checked, because ${SITE[p.registry]} did not answer.`);
   }
-  for (const p of wanted) {
-    if (p.unknown) ask.push(`The package name ${quote(p)} is filled in when the command runs, so it could not be checked.`);
-    if (p.otherRegistry) ask.push(`This command installs from a different source, ${p.name}, which could not be checked.`);
+  for (const p of wanted.values()) {
+    if (p.unknown) ask.push(`${quote(p)} is only filled in when the command runs, so it could not be checked.`);
+    if (p.unreadable) ask.push(`The packages listed in ${quote(p)} could not be read before the command runs.`);
+    if (p.otherRegistry) ask.push(`This command uses a different package source, ${p.name}, which could not be checked.`);
   }
   if (plain.length > MAX_CHECKS) ask.push(`Only the first ${MAX_CHECKS} of ${plain.length} packages were checked.`);
 

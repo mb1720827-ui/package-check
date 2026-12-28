@@ -1,6 +1,6 @@
 // PreToolUse hook. Prints a decision only when something is wrong, so normal permission rules still apply.
 import { findPackages } from "./commands.mjs";
-import { decide, privateNpm } from "./registry.mjs";
+import { decide, npmRegistry } from "./registry.mjs";
 
 const answer = (decision, reason) =>
   console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason } }));
@@ -12,7 +12,7 @@ try {
   const packages = findPackages(tool_input?.command ?? "", cwd, tool_name === "PowerShell");
   if (packages.length) {
     const skip = (process.env.PACKAGE_CHECK_SKIP ?? "").split(/[\s,]+/).filter(Boolean);
-    const result = await decide(packages, { skip, isPrivate: privateNpm(cwd) });
+    const result = await decide(packages, { skip, registryOf: npmRegistry(cwd) });
     if (result) answer(result.decision, result.reason);
   }
 } catch (error) {

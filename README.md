@@ -6,7 +6,7 @@ AI tools sometimes make up package names. Attackers register those names and wai
 
 ## Install
 
-You need Node.js 18 or newer. In Claude Code, run:
+You need Node.js 20.3 or newer. In Claude Code, run:
 
 ```
 /plugin marketplace add mb1720827-ui/package-check
@@ -23,6 +23,7 @@ Then restart Claude Code. There is nothing to set up.
 | Taken down by npm for security | Blocked |
 | First published less than 30 days ago | You are asked first |
 | Name comes from a variable, or from another registry | You are asked first |
+| A requirements file that cannot be read | You are asked first |
 | The registry does not answer | You are asked first |
 | Everything else | Nothing. Your normal permission rules apply |
 
@@ -30,7 +31,7 @@ It reads Bash and PowerShell commands that use npm, npx, pnpm, yarn, bun, pip, u
 
 ## Private packages
 
-Scopes with their own registry in `.npmrc` are skipped. For anything else, list the names in your Claude Code `settings.json`:
+Packages that come from a registry set in your own `~/.npmrc` are skipped. If a project's `.npmrc` sets one, you are asked, because that file may have come from someone else. To stop being asked, list the package names or the registry address in your Claude Code `settings.json`:
 
 ```json
 { "env": { "PACKAGE_CHECK_SKIP": "my-private-package, another-one" } }
@@ -40,7 +41,7 @@ Scopes with their own registry in `.npmrc` are skipped. For anything else, list 
 
 - It does not scan code for malware. A package older than 30 days passes, even if a recent version is harmful.
 - It does not check the packages that your packages depend on.
-- It does not check `pyproject.toml` or lockfiles, or installs started inside a script such as `./setup.sh`.
+- It does not check `pyproject.toml` or lockfiles, or installs started inside a script such as `./setup.sh` or `npm run setup`.
 - It is a safety net for honest mistakes, not a wall against an agent that is trying to get past it.
 
 [SlopSquatShield](https://github.com/agivanttechnologies/SlopSquatShield) and [pkgsniff](https://github.com/Djain912/pkgsniff) run more checks and cover more languages.

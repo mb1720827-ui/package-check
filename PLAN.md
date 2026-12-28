@@ -14,7 +14,7 @@ Goal: a working first version people can install from GitHub.
 
 ## Stack
 
-Node.js 18 or newer, no dependencies, one PreToolUse hook. Node's own test runner.
+Node.js 20.3 or newer, no dependencies, one PreToolUse hook. Node's own test runner.
 
 ## Checklist
 
@@ -23,7 +23,7 @@ Node.js 18 or newer, no dependencies, one PreToolUse hook. Node's own test runne
 - [x] 3. Checking the registries, with tests
 - [x] 4. Tested with the real registries and with Claude Code itself
 - [x] 5. README
-- [ ] 6. On GitHub, installed from there and working
+- [x] 6. On GitHub (private for now), installed from there and working
 
 ## Facts used (checked 28 December 2026)
 
@@ -37,8 +37,9 @@ Node.js 18 or newer, no dependencies, one PreToolUse hook. Node's own test runne
 - The hook never answers "allow", because that would skip Claude Code's own permission prompt.
 - If a registry cannot be reached, ask, instead of letting it through silently.
 - npm packages with 100,000 downloads a week skip the age check. The full record of a popular package can be over 10 MB.
-- Names set up for a private registry in `.npmrc` are skipped, because the public registry cannot answer for them.
+- Names from a private registry in the person's own `~/.npmrc` are skipped, because the public registry cannot answer for them. A project's `.npmrc` leads to a question, because it may have come from someone else.
 
 ## Needs Temi
 
-(filled in at the end)
+- Decide whether to make the repository public. Nobody else can install the plugin while it is private.
+- GitHub Actions does not start on the mb1720827-ui account. Other repositories there have failing runs too. Check Settings, then Billing and licensing, on GitHub.
