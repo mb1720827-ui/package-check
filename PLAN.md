@@ -41,4 +41,4 @@ Node.js 20.3 or newer, no dependencies, one PreToolUse hook. Node's own test run
 
 ## Needs Temi
 
-- GitHub Actions does not start on the mb1720827-ui account. Other repositories there have failing runs too. Check Settings, then Billing and licensing, on GitHub.
+- GitHub Actions is locked on the mb1720827-ui account over a billing issue. Ask GitHub Support to unlock it.
