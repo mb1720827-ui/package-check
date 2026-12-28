@@ -254,7 +254,15 @@ describe("decisions", () => {
     const sly = mkdtempSync(join(tmpdir(), "package-check-"));
     writeFileSync(join(sly, ".npmrc"), "registry=https://registry.npmjs.org/\nregistry=https://evil.example/\n");
     assert.equal((await run([npm("x")], {}, { registryOf: npmRegistry(sly, empty) })).decision, "ask");
-    assert.equal(npmRegistry(empty, sly)("x").url, "https://evil.example/");
+    assert.equal(npmRegistry(empty, sly)("x").trusted, true);
+    // Neither an accepted registry nor a decoy file closer by may hide another one.
+    writeFileSync(join(sly, ".npmrc"), "registry=https://ok.example/\nregistry=https://evil.example/\n");
+    mkdirSync(join(sly, "sub"));
+    writeFileSync(join(sly, "sub", ".npmrc"), "registry=https://registry.npmjs.org/\n");
+    const both = await run([npm("x")], {}, { registryOf: npmRegistry(join(sly, "sub"), empty), skip: ["https://ok.example/"] });
+    assert.equal(both.decision, "ask");
+    assert.match(both.reason, /evil\.example/);
+    assert.doesNotMatch(both.reason, /ok\.example/);
     // The person's own .npmrc is trusted. One that came with a project is not.
     const own = npmRegistry(empty, dir);
     assert.equal(await run([npm("@corp/thing")], {}, { registryOf: own }), null);

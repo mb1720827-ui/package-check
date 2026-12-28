@@ -49,33 +49,36 @@ export async function checkPackage({ registry, name }, fetcher = fetch, now = Da
 }
 
 /**
- * Reads .npmrc files and returns a lookup from a package name to its registry: { url, trusted }, or null for the public one.
- * Only the person's own .npmrc is trusted. One inside a project may have come from someone else.
+ * Reads .npmrc files and returns a lookup from a package name to { trusted, urls }: the registries other than the public one.
+ * Only the person's own .npmrc is trusted. One inside a project may have come from someone else, so every
+ * registry it names counts. That way a harmless line cannot hide a harmful one.
  */
 export function npmRegistry(cwd, home = homedir()) {
-  const own = new Map();
-  const project = new Map();
-  const read = (dir, into) => {
+  const read = (dir) => {
     let text = "";
     try {
       text = readFileSync(join(dir, ".npmrc"), "utf8");
     } catch {}
-    for (const line of text.split(/\r?\n/)) {
+    return text.split(/\r?\n/).flatMap((line) => {
       const [, scope = "", url] = /^\s*(?:(@[^:\s]+):)?registry\s*=\s*["']?([^\s"']+)/.exec(line) ?? [];
-      // npm uses the last line. In a project, any line that names another registry counts.
-      if (url && (into === own || !into.has(scope) || isPublic(into.get(scope)))) into.set(scope, url);
-    }
+      return url ? [{ scope, url }] : [];
+    });
   };
-  read(home, own);
+  const own = new Map(read(home).map(({ scope, url }) => [scope, url]));
+  const project = [];
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    if (dir !== resolve(home)) read(dir, project);
+    if (dir !== resolve(home)) project.push(...read(dir));
     if (dir === dirname(dir)) break;
   }
   return (name) => {
-    for (const key of [name.split("/")[0], ""])
-      for (const from of [project, own])
-        if (from.has(key)) return isPublic(from.get(key)) ? null : { url: from.get(key), trusted: from === own };
-    return null;
+    const keys = [name.split("/")[0], ""];
+    const urls = project.filter((r) => keys.includes(r.scope) && !isPublic(r.url)).map((r) => r.url);
+    if (urls.length) return { trusted: false, urls };
+    for (const key of keys) {
+      if (project.some((r) => r.scope === key)) break;
+      if (own.has(key)) return { trusted: !isPublic(own.get(key)), urls: [] };
+    }
+    return { trusted: false, urls: [] };
   };
 }
 
@@ -83,14 +86,14 @@ const SITE = { npm: "npm", pypi: "PyPI" };
 const quote = (p) => `"${p.name}"${p.from ? ` (listed in ${p.from})` : ""}`;
 
 /** One decision for the whole command, or null when there is nothing to say. */
-export async function decide(packages, { fetcher = fetch, now = Date.now(), skip = [], registryOf = () => null } = {}) {
+export async function decide(packages, { fetcher = fetch, now = Date.now(), skip = [], registryOf = () => ({ urls: [] }) } = {}) {
   const isPlain = (p) => !p.unknown && !p.unreadable && !p.otherRegistry;
   const wanted = new Map();
   for (const p of packages) {
-    const other = p.registry === "npm" && isPlain(p) ? registryOf(p.name) : null;
-    if (skip.includes(p.name) || other?.trusted) continue;
-    const entry = other ? { registry: "npm", otherRegistry: true, name: other.url } : p;
-    if (!skip.includes(entry.name)) wanted.set(`${entry.registry} ${entry.name}`, entry);
+    const from = p.registry === "npm" && isPlain(p) ? registryOf(p.name) : { urls: [] };
+    if (skip.includes(p.name) || from.trusted) continue;
+    const entries = from.urls.length ? from.urls.map((name) => ({ registry: "npm", otherRegistry: true, name })) : [p];
+    for (const entry of entries) if (!skip.includes(entry.name)) wanted.set(`${entry.registry} ${entry.name}`, entry);
   }
   const plain = [...wanted.values()].filter(isPlain);
   const checked = await Promise.all(plain.slice(0, MAX_CHECKS).map(async (p) => ({ p, ...(await checkPackage(p, fetcher, now)) })));
