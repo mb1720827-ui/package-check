@@ -23,7 +23,7 @@ Node.js 20.3 or newer, no dependencies, one PreToolUse hook. Node's own test run
 - [x] 3. Checking the registries, with tests
 - [x] 4. Tested with the real registries and with Claude Code itself
 - [x] 5. README
-- [x] 6. On GitHub (private for now), installed from there and working
+- [x] 6. On GitHub, installed from there and working
 
 ## Facts used (checked 28 December 2026)
 
@@ -41,5 +41,4 @@ Node.js 20.3 or newer, no dependencies, one PreToolUse hook. Node's own test run
 
 ## Needs Temi
 
-- Decide whether to make the repository public. Nobody else can install the plugin while it is private.
 - GitHub Actions does not start on the mb1720827-ui account. Other repositories there have failing runs too. Check Settings, then Billing and licensing, on GitHub.
